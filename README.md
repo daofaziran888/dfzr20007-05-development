@@ -76,3 +76,21 @@ npm run dev
   `frontend/src/domain/<模块>.ts`，用于承载各模块的业务规则。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 湿地分时段排放额度
+
+排放记录在单笔超标判定之外，增加湿地保护区分时段总量管控（业务引擎
+`business_engine.py`，接口前缀 `/api/biz`）：
+
+- 按（保护区, 时段标签）配置总量上限，合计占用分别核算；已申请取消但现场岗
+  未归零确认的占用仍计入，归零确认后才释放。
+- 值班员核准额度并签发额度回执（快照当时保护等级与核定量）；余额不足则暂缓，
+  进度写回该笔排放记录；仍被授权执行的总量不超过时段上限。
+- 排放记录凭有效回执开工；已完成的排放可凭回执查到当时适用的保护等级和核定量。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/biz/quota-caps` / `quota-ledger` / `quota-balance/{保护区}/{时段}` | 上限配置与两处工作台余额 |
+| `GET /api/biz/discharge-quota/{id}` | 排放详情：回执、处理进度、能否开工 |
+| `POST /api/biz/discharge-quota/{id}/apply` `cancel` `zero-confirm` `start` | 值班员核准 / 申请取消 / 现场岗归零 / 开工 |
+| `GET /api/biz/quota-receipts` / `quota-receipt/{回执编号}` | 有效回执清单与历史回执查询 |

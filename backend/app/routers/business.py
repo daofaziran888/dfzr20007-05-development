@@ -4,8 +4,11 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
 from app.business_engine import (
+    all_slot_balances,
+    apply_discharge_quota,
     auto_create_alert_event,
     auto_create_eco_restore_from_rectify,
     auto_create_rectify_from_public_report,
@@ -15,20 +18,33 @@ from app.business_engine import (
     check_rectify_deadline,
     check_station_maintenance_overdue,
     check_water_quality_threshold,
+    confirm_quota_zeroing,
     create_justice_case_from_patrol,
     create_pollution_source_from_patrol,
     create_sample_point_for_water_body,
     cross_module_dashboard,
+    discharge_quota_detail,
     get_algae_trend_for_water_body,
+    get_quota_receipt,
     get_station_context_for_water_quality,
     link_restore_check_to_water_quality,
     link_sediment_to_eco_restore,
+    list_quota_receipts,
     modules_for_persona,
     persona_for_module,
+    quota_slot_caps,
+    request_quota_cancel,
+    slot_balance,
+    start_discharge,
 )
 from app.store import store
 
 router = APIRouter(prefix="/api/biz", tags=["业务引擎"])
+
+
+class QuotaActionPayload(BaseModel):
+    """额度操作的执行人：值班员核准、现场岗归零确认。"""
+    operator: str | None = None
 
 # ============================================================
 # 仪表板
@@ -324,6 +340,86 @@ def process_public_report(report_id: int) -> dict[str, Any]:
         result["message"] = "举报尚未受理，无法发起督办"
 
     return result
+
+
+# ============================================================
+# 流程11：湿地保护区 分时段排放额度（总量上限 + 额度回执）
+# ============================================================
+
+
+@router.get("/quota-caps")
+def quota_caps() -> dict[str, Any]:
+    """湿地保护区分时段总量上限配置。"""
+    return {"caps": quota_slot_caps()}
+
+
+@router.get("/quota-ledger")
+def quota_ledger() -> dict[str, Any]:
+    """湿地工作台余额：全部保护区×时段的占用、待释放与余额。"""
+    return {"slots": all_slot_balances()}
+
+
+@router.get("/quota-balance/{zone}/{slot}")
+def quota_balance(zone: str, slot: str) -> dict[str, Any]:
+    """按保护区和排放时段分别核算的合计占用与余额。"""
+    return slot_balance(zone, slot)
+
+
+@router.get("/quota-receipts")
+def quota_receipts(status: str | None = None) -> dict[str, Any]:
+    """额度回执清单，可按状态过滤（如只查有效回执）。"""
+    receipts = list_quota_receipts(status)
+    return {"receipts": receipts, "total": len(receipts)}
+
+
+@router.get("/quota-receipt/{receipt_no}")
+def quota_receipt(receipt_no: str) -> dict[str, Any]:
+    """凭额度回执查询当时适用的保护等级和核定量。"""
+    receipt = get_quota_receipt(receipt_no)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail=f"额度回执{receipt_no}不存在")
+    return receipt
+
+
+@router.get("/discharge-quota/{discharge_id}")
+def discharge_quota(discharge_id: int) -> dict[str, Any]:
+    """排放详情：额度状态、回执、处理进度、时段余额与能否开工。"""
+    detail = discharge_quota_detail(discharge_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"排放记录{discharge_id}不存在或已归档")
+    return detail
+
+
+@router.post("/discharge-quota/{discharge_id}/apply")
+def discharge_quota_apply(
+    discharge_id: int,
+    payload: QuotaActionPayload | None = None,
+) -> dict[str, Any]:
+    """值班员核准排放额度并签发额度回执；余额不足则核准暂缓。"""
+    approver = payload.operator if payload and payload.operator else "值班员"
+    return apply_discharge_quota(discharge_id, approver=approver)
+
+
+@router.post("/discharge-quota/{discharge_id}/cancel")
+def discharge_quota_cancel(discharge_id: int) -> dict[str, Any]:
+    """申请取消排放：回执转取消申请中，占用待归零确认后释放。"""
+    return request_quota_cancel(discharge_id)
+
+
+@router.post("/discharge-quota/{discharge_id}/zero-confirm")
+def discharge_quota_zero_confirm(
+    discharge_id: int,
+    payload: QuotaActionPayload | None = None,
+) -> dict[str, Any]:
+    """现场岗归零确认：释放取消申请中的占用。"""
+    confirmer = payload.operator if payload and payload.operator else "现场岗"
+    return confirm_quota_zeroing(discharge_id, confirmer=confirmer)
+
+
+@router.post("/discharge-quota/{discharge_id}/start")
+def discharge_quota_start(discharge_id: int) -> dict[str, Any]:
+    """尝试开工：排放记录凭有效额度回执放行。"""
+    return start_discharge(discharge_id)
 
 
 # ============================================================
